@@ -1,0 +1,165 @@
+{
+  "92": {
+    "inputs": {
+      "duration": [
+        "112",
+        7
+      ],
+      "steps": 100,
+      "cfg": 4.5,
+      "seed": 670036158038666,
+      "prompt": "anime style female moans",
+      "negative_prompt": "music, background music, speech, talking, dialogue, narration, male voice, male moans, male breathing, birdsong, singing, crowd noise, loud ambient noise, echo, reverb, distorted voice, robotic voice",
+      "mask_away_clip": false,
+      "force_offload": false,
+      "mmaudio_model": [
+        "111",
+        0
+      ],
+      "feature_utils": [
+        "110",
+        0
+      ],
+      "images": [
+        "119",
+        0
+      ]
+    },
+    "class_type": "MMAudioSampler",
+    "_meta": {
+      "title": "MMAudio Sampler",
+      "cnr_id": "comfyui-mmaudio",
+      "ver": "841b307095f3cdc448d940a5787bc36706e49f1d"
+    }
+  },
+  "97": {
+    "inputs": {
+      "frame_rate": 25,
+      "loop_count": 0,
+      "filename_prefix": "MMAudio\\MMAudio",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": false,
+      "images": [
+        "119",
+        0
+      ],
+      "audio": [
+        "92",
+        0
+      ]
+    },
+    "class_type": "VHS_VideoCombine",
+    "_meta": {
+      "title": "Video Combine 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-videohelpersuite",
+      "ver": "6e7f63867584bb1fb4944d36172e7f98436da9a1"
+    }
+  },
+  "110": {
+    "inputs": {
+      "vae_model": "mmaudio_vae_44k_fp16.safetensors",
+      "synchformer_model": "mmaudio_synchformer_fp16.safetensors",
+      "clip_model": "apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors",
+      "mode": "44k",
+      "precision": "fp16"
+    },
+    "class_type": "MMAudioFeatureUtilsLoader",
+    "_meta": {
+      "title": "MMAudio FeatureUtilsLoader",
+      "cnr_id": "comfyui-mmaudio",
+      "ver": "841b307095f3cdc448d940a5787bc36706e49f1d"
+    }
+  },
+  "111": {
+    "inputs": {
+      "mmaudio_model": "mmaudio_large_44k_nsfw_gold_8.5k_final_fp16.safetensors",
+      "base_precision": "fp16"
+    },
+    "class_type": "MMAudioModelLoader",
+    "_meta": {
+      "title": "MMAudio ModelLoader",
+      "cnr_id": "comfyui-mmaudio",
+      "ver": "841b307095f3cdc448d940a5787bc36706e49f1d"
+    }
+  },
+  "112": {
+    "inputs": {
+      "video_info": [
+        "123",
+        3
+      ]
+    },
+    "class_type": "VHS_VideoInfo",
+    "_meta": {
+      "title": "Video Info 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-videohelpersuite",
+      "ver": "6e7f63867584bb1fb4944d36172e7f98436da9a1"
+    }
+  },
+  "119": {
+    "inputs": {
+      "source_fps": 25,
+      "target_fps": 25,
+      "scale": 1,
+      "model_name": "flownet.pkl",
+      "batch_size": 8,
+      "use_fp16": true,
+      "images": [
+        "123",
+        0
+      ]
+    },
+    "class_type": "RIFEInterpolation",
+    "_meta": {
+      "title": "RIFE Frame Interpolation",
+      "aux_id": "GACLove/ComfyUI-VFI",
+      "ver": "6176a430f12cd16003f4664c1e3c6af8e96cc3c6"
+    }
+  },
+  "120": {
+    "inputs": {
+      "frame_rate": 25,
+      "loop_count": 0,
+      "filename_prefix": "ComfyUI",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": false,
+      "images": [
+        "119",
+        0
+      ]
+    },
+    "class_type": "VHS_VideoCombine",
+    "_meta": {
+      "title": "Video Combine 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-videohelpersuite",
+      "ver": "1.7.7"
+    }
+  },
+  "123": {
+    "inputs": {
+      "video": "\"D:\\Order\\DeskTop\\KF\\Mmaudio_bath\\segment\\orange piece\\[najar] 「甘奈」フルバージョンMP4_clip_0003.mp4\"",
+      "force_rate": 16,
+      "custom_width": 0,
+      "custom_height": 0,
+      "frame_load_cap": 0,
+      "start_time": 0,
+      "format": "Wan"
+    },
+    "class_type": "VHS_LoadVideoFFmpegPath",
+    "_meta": {
+      "title": "Load Video FFmpeg (Path) 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-videohelpersuite",
+      "ver": "1.7.8"
+    }
+  }
+}
