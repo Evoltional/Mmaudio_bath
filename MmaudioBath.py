@@ -1,17 +1,3 @@
-# -*- coding: utf-8 -*-
-"""
-MmaudioBath - 长视频批量 MMAudio 配音工具
-
-流程：
-  1. 自动扫描指定文件夹中的视频
-  2. 用 ffmpeg 将每个视频切成不超过 N 秒的小片段（默认 8 秒，适配 12G 显存）
-  3. 逐个片段修改 API 工作流中的视频路径，提交给本地 ComfyUI
-  4. 只取回每个片段生成的音频（自动注入 SaveAudio 输出节点）
-  5. 全部完成后按顺序拼接音频，并与原视频合成最终文件
-
-运行：D:\\Softwears\\Python\\python.exe MmaudioBath.py
-"""
-
 import json
 import math
 import os
@@ -42,6 +28,11 @@ CONFIG_PATH = APP_DIR / "config.json"
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".wmv",
               ".m4v", ".ts", ".mpg", ".mpeg", ".3gp"}
 
+# 自动扫描 API 工作流 JSON 时排除的无关目录
+EXCLUDE_DIR_NAMES = {
+    "output", "temp", "__pycache__", ".git", "node_modules", "venv", ".venv",
+}
+
 # 支持直接传入本地路径的 VHS 视频加载节点
 VIDEO_LOADER_TYPES = (
     "VHS_LoadVideoFFmpegPath", "VHS_LoadVideoPath",
@@ -52,10 +43,11 @@ SAVE_AUDIO_TYPES = ("SaveAudio", "SaveAudioAdvanced", "SaveAudioMP3", "SaveAudio
 DEFAULT_CONFIG = {
     "folder": str(APP_DIR),
     "comfy_url": "http://127.0.0.1:8188",
-    "api_workflow": str(APP_DIR / "MMAudio_API.json"),
+    "api_workflow": str(APP_DIR / "MMAudio api.json"),
     "output_dir": str(APP_DIR / "output"),
     "temp_dir": str(APP_DIR / "temp"),
-    "max_segment": 8.0,
+    "max_segment": 12.0,
+    "min_segment": 8.0,
     "ffmpeg": "ffmpeg",
     "ffprobe": "ffprobe",
     "timeout": 900,
@@ -64,7 +56,7 @@ DEFAULT_CONFIG = {
     "scale_long_edge": 0,
     "sync_duration": False,
     "resume_existing": False,
-    "force_loaded_fps": 25,
+    "force_loaded_fps": 0,
     "align_audio": True,
 }
 
@@ -247,6 +239,83 @@ def validate_api_workflow(wf):
         if not isinstance(node, dict) or "class_type" not in node:
             raise RuntimeError(f"API 工作流节点 {nid} 缺少 class_type")
     return True
+
+
+def find_api_workflow_files(*dirs):
+    """在给定目录中查找文件名包含 'api' 的 JSON 文件（按路径去重，按名称排序）。
+
+    每个目录内先扫顶层，再递归子目录（跳过输出/缓存等无关目录）；
+    目录顺序即优先级，APP_DIR 放前面以保证本地工作流优先。
+    """
+    candidates = []
+    seen = set()
+    for d in dirs:
+        if not d:
+            continue
+        p = Path(d).expanduser()
+        if not p.is_dir():
+            continue
+        local = []
+        # 顶层优先
+        for jf in p.glob("*.json"):
+            if "api" in jf.stem.lower():
+                local.append(jf)
+        # 递归子目录（排除输出/缓存/虚拟环境等）
+        for root, dirnames, filenames in os.walk(p):
+            dirnames[:] = [
+                dn for dn in dirnames
+                if dn not in EXCLUDE_DIR_NAMES and not dn.startswith(".")
+            ]
+            if Path(root) == p:
+                continue
+            for fn in filenames:
+                if fn.lower().endswith(".json") and "api" in Path(fn).stem.lower():
+                    local.append(Path(root) / fn)
+        local.sort(key=lambda x: (x.name.lower(), str(x).lower()))
+        for jf in local:
+            key = str(jf.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                candidates.append(jf)
+    return candidates
+
+
+def is_valid_api_workflow_file(path):
+    """轻量校验：文件是否是可用的 API 工作流节点字典。"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        validate_api_workflow(data)
+        return True
+    except Exception:
+        return False
+
+
+def auto_detect_api_workflow(cfg):
+    """自动检测并返回一个 API 工作流 JSON 路径字符串。
+
+    优先级：
+      1. 配置中已存在且有效的路径（尊重用户此前的显式选择）；
+      2. 扫描候选中能通过 API 工作流校验的；
+      3. 其余候选中的第一个。
+    返回 (path_str, candidates, reason)。
+    """
+    candidates = find_api_workflow_files(APP_DIR, cfg.get("folder", ""))
+    configured = str(cfg.get("api_workflow", "") or "").strip()
+
+    if configured and Path(configured).is_file() and is_valid_api_workflow_file(configured):
+        return configured, candidates, "沿用已配置的工作流"
+
+    valid = [c for c in candidates if is_valid_api_workflow_file(c)]
+    if valid:
+        chosen = valid[0]
+        return str(chosen), candidates, f"自动选中（校验通过）: {chosen.name}"
+
+    if candidates:
+        chosen = candidates[0]
+        return str(chosen), candidates, f"自动选中（未通过严格校验）: {chosen.name}"
+
+    return "", candidates, "未找到带 api 字样的 JSON 文件"
 
 
 def prepare_workflow(base_wf, segment_path, inject_save_audio=True,
@@ -443,25 +512,95 @@ def mux_video(ffmpeg, video, audio_wav, target):
         raise RuntimeError("音视频合成失败: " + err[-600:])
 
 
-def split_video(ffmpeg, ffprobe, video, workdir, max_seg, scale_long_edge):
-    """按 max_seg 切片，返回 [(路径, 时长)]。使用重编码保证切点精确、片段不超时。"""
+def get_keyframes(ffprobe, video):
+    """返回视频关键帧时间戳列表（含 0）。"""
+    code, out, err = run_cmd([
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-skip_frame", "nokey", "-show_entries", "frame=pts_time",
+        "-of", "csv=p=0", str(video),
+    ], timeout=300)
+    if code != 0:
+        raise RuntimeError("关键帧检测失败: " + err[-500:])
+    kfs = []
+    for line in out.splitlines():
+        for tok in line.strip().split(","):
+            try:
+                t = float(tok)
+                if t >= 0:
+                    kfs.append(t)
+                break
+            except ValueError:
+                continue
+    return sorted(set(kfs))
+
+
+def plan_segments(kfs, duration, min_seg, max_seg):
+    """
+    方案 A：宁可略短，绝不超长。
+    在不超过 max_seg 的关键帧中选最远切点；短于 min_seg 但 >= soft_min 也接受。
+    返回 [(start, end, seg_duration), ...]
+    """
+    anchors = sorted(set([0.0] + [k for k in kfs if 0 < k < duration]))
+    segs = []
+    start = 0.0
+    i = 0
+    eps = 0.05
+    soft_min = min(min_seg - 2.0, 6.0)
+
+    while i < len(anchors) and start < duration - eps:
+        rest = anchors[i + 1:]
+        if not rest:
+            break
+        within = [k for k in rest if k - start <= max_seg + eps]
+        if not within:
+            end = rest[0]  # 关键帧极稀疏，只能取最近的（仍会偏长）
+        else:
+            valid = [k for k in within if k - start >= soft_min - eps]
+            end = valid[-1] if valid else within[-1]
+        if end <= start + eps:
+            end = min(start + soft_min, duration)
+
+        segs.append((start, end, end - start))
+        start = end
+        while i < len(anchors) and anchors[i] < end - eps:
+            i += 1
+
+    # 补齐尾部关键帧之后的部分
+    if start < duration - eps:
+        segs.append((start, duration, duration - start))
+
+    # 尾部过短则并回上一段（仅在合并后不超上限时）
+    if len(segs) >= 2:
+        p, c = segs[-2], segs[-1]
+        if c[2] < soft_min and (c[1] - p[0]) <= max_seg + eps:
+            segs[-2] = (p[0], c[1], c[1] - p[0])
+            segs.pop()
+    return segs
+
+
+def split_video(ffmpeg, ffprobe, video, workdir, min_seg, max_seg, scale_long_edge):
+    """
+    按关键帧切片（无损 -c:v copy），切点落在场景切换点以减少配音衔接突兀。
+    返回 [(路径, 实际时长), ...]
+    """
     duration = probe_duration(ffprobe, video)
     if not duration or duration <= 0:
         raise RuntimeError("无法读取视频时长: " + str(video))
 
+    kfs = get_keyframes(ffprobe, video)
+    if len(kfs) < 2:
+        raise RuntimeError("关键帧不足，无法按关键帧切分: " + str(video))
+    plan = plan_segments(kfs, duration, min_seg, max_seg)
+
     workdir.mkdir(parents=True, exist_ok=True)
-    # 减去极小余量，避免 8.001s 被切成 8s + 0.001s
-    count = max(1, math.ceil((duration - 0.02) / max_seg))
-    segments = []
     vf = None
     if scale_long_edge and scale_long_edge > 0:
         vf = (
             f"scale='if(gt(iw,ih),{scale_long_edge},-2)':"
             f"'if(gt(iw,ih),-2,{scale_long_edge})'"
         )
-    for i in range(count):
-        start = i * max_seg
-        seg_dur = min(max_seg, duration - start)
+    segments = []
+    for i, (start, end, seg_dur) in enumerate(plan):
         out = workdir / f"seg_{i:04d}.mp4"
         cmd = [
             ffmpeg, "-y", "-ss", f"{start:.3f}", "-i", str(video),
@@ -469,16 +608,24 @@ def split_video(ffmpeg, ffprobe, video, workdir, max_seg, scale_long_edge):
             # 缓存清理时仍会读取它；无音轨会触发 "Output file does not contain any stream"
             "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
             "-t", f"{seg_dur:.3f}", "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-shortest",
         ]
         if vf:
-            cmd += ["-vf", vf]
+            # 缩放必须重编码（copy 模式无法加 -vf）
+            cmd += [
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-vf", vf,
+                "-c:a", "aac", "-b:a", "64k", "-shortest",
+            ]
+        else:
+            # 无损拷贝：切点即关键帧，速度极快、零画质损失
+            cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "64k", "-shortest"]
         cmd += ["-movflags", "+faststart", str(out)]
+
         code, _o, err = run_cmd(cmd, timeout=900)
         if code != 0:
-            raise RuntimeError(f"切片 {i + 1}/{count} 失败: " + err[-600:])
-        segments.append((out, seg_dur))
+            raise RuntimeError(f"切片 {i + 1}/{len(plan)} 失败: " + err[-600:])
+        actual = probe_duration(ffprobe, out) or seg_dur
+        segments.append((out, actual))
     return segments
 
 
@@ -534,11 +681,12 @@ class BatchWorker(QThread):
             ffprobe = cfg["ffprobe"]
             timeout = int(cfg["timeout"])
             max_seg = float(cfg["max_segment"])
+            min_seg = float(cfg.get("min_segment", 8.0))
             inject = bool(cfg["inject_save_audio"])
             scale = int(cfg.get("scale_long_edge", 0) or 0)
             sync_duration = bool(cfg.get("sync_duration", False))
             resume = bool(cfg.get("resume_existing", False))
-            force_fps = int(cfg.get("force_loaded_fps", 25) or 0)
+            force_fps = int(cfg.get("force_loaded_fps", 0) or 0)
             align = bool(cfg.get("align_audio", True))
 
             self.log("检查 ffmpeg / ffprobe ...")
@@ -564,10 +712,17 @@ class BatchWorker(QThread):
             output_dir.mkdir(parents=True, exist_ok=True)
             temp_dir.mkdir(parents=True, exist_ok=True)
 
-            # 预估总片段数，用于整体进度条
+            # 预估总片段数（按关键帧规划，与实际切割一致）
             for v in self.videos:
                 d = probe_duration(ffprobe, v) or 0.0
-                self.total_segments += max(1, math.ceil((max(d, 0.01) - 0.02) / max_seg))
+                if d > 0:
+                    try:
+                        kfs = get_keyframes(ffprobe, v)
+                        self.total_segments += max(1, len(plan_segments(kfs, d, min_seg, max_seg)))
+                    except Exception:
+                        self.total_segments += max(1, math.ceil(d / max_seg))
+                else:
+                    self.total_segments += 1
             self.progress_sig.emit(0, max(self.total_segments, 1))
 
             for vi, video in enumerate(self.videos):
@@ -576,8 +731,12 @@ class BatchWorker(QThread):
                 self.log(f"===== 视频 [{vi + 1}/{len(self.videos)}] {video.name} =====")
 
                 workdir = temp_dir / safe_stem(video.stem)
-                segments = split_video(ffmpeg, ffprobe, video, workdir, max_seg, scale)
-                self.log(f"切分为 {len(segments)} 段，每段 ≤ {max_seg:g} 秒")
+                segments = split_video(ffmpeg, ffprobe, video, workdir, min_seg, max_seg, scale)
+                seg_durs = [dur for _p, dur in segments]
+                self.log(
+                    f"按关键帧切分为 {len(segments)} 段（上限 {max_seg:g}s，"
+                    f"实际 {min(seg_durs):.2f}~{max(seg_durs):.2f}s，无损拷贝）"
+                )
                 audio_segs = []
 
                 for si, (seg_path, seg_dur) in enumerate(segments):
@@ -650,6 +809,7 @@ class MainWindow(QWidget):
         self.resize(980, 760)
         self._init_ui()
         self._apply_config()
+        self.auto_select_api()
         self.scan_videos()
 
     def _init_ui(self):
@@ -696,9 +856,13 @@ class MainWindow(QWidget):
 
         row = QHBoxLayout()
         self.le_api = QLineEdit()
+        self.btn_auto_api = QPushButton("自动检测")
+        self.btn_auto_api.setToolTip("扫描程序目录与视频目录中文件名含 api 的 JSON 并自动选中")
+        self.btn_auto_api.clicked.connect(self.auto_select_api)
         self.btn_api = QPushButton("选择 API 工作流...")
         self.btn_api.clicked.connect(self._pick_api)
         row.addWidget(self.le_api, 1)
+        row.addWidget(self.btn_auto_api)
         row.addWidget(self.btn_api)
         f2.addRow("API 工作流 JSON:", row)
 
@@ -711,18 +875,24 @@ class MainWindow(QWidget):
         f2.addRow("输出目录:", row)
 
         row = QHBoxLayout()
+        self.sp_seg_min = QDoubleSpinBox()
+        self.sp_seg_min.setRange(3.0, 20.0)
+        self.sp_seg_min.setSingleStep(0.5)
+        self.sp_seg_min.setSuffix(" 秒")
         self.sp_seg = QDoubleSpinBox()
-        self.sp_seg.setRange(1.0, 8.0)
+        self.sp_seg.setRange(4.0, 30.0)
         self.sp_seg.setSingleStep(0.5)
         self.sp_seg.setSuffix(" 秒")
         self.sp_timeout = QSpinBox()
         self.sp_timeout.setRange(60, 7200)
         self.sp_timeout.setSuffix(" 秒/段")
+        row.addWidget(self.sp_seg_min)
+        row.addWidget(QLabel(" ~ "))
         row.addWidget(self.sp_seg)
-        row.addWidget(QLabel("   单段超时:"))
+        row.addWidget(QLabel("   超时:"))
         row.addWidget(self.sp_timeout)
         row.addStretch(1)
-        f2.addRow("单段最长时长:", row)
+        f2.addRow("单段时长(关键帧切分):", row)
 
         row = QHBoxLayout()
         self.le_ffmpeg = QLineEdit()
@@ -804,10 +974,11 @@ class MainWindow(QWidget):
         self.le_out.setText(c.get("output_dir", ""))
         self.le_ffmpeg.setText(c.get("ffmpeg", ""))
         self.le_ffprobe.setText(c.get("ffprobe", ""))
-        self.sp_seg.setValue(float(c.get("max_segment", 8.0)))
+        self.sp_seg_min.setValue(float(c.get("min_segment", 8.0)))
+        self.sp_seg.setValue(float(c.get("max_segment", 12.0)))
         self.sp_timeout.setValue(int(c.get("timeout", 900)))
         self.sp_scale.setValue(int(c.get("scale_long_edge", 0) or 0))
-        self.sp_fps.setValue(int(c.get("force_loaded_fps", 25) or 0))
+        self.sp_fps.setValue(int(c.get("force_loaded_fps", 0) or 0))
         self.chk_align.setChecked(bool(c.get("align_audio", True)))
         self.chk_inject.setChecked(bool(c.get("inject_save_audio", True)))
         self.chk_sync.setChecked(bool(c.get("sync_duration", False)))
@@ -822,6 +993,7 @@ class MainWindow(QWidget):
             "output_dir": self.le_out.text().strip(),
             "ffmpeg": self.le_ffmpeg.text().strip() or "ffmpeg",
             "ffprobe": self.le_ffprobe.text().strip() or "ffprobe",
+            "min_segment": self.sp_seg_min.value(),
             "max_segment": self.sp_seg.value(),
             "timeout": self.sp_timeout.value(),
             "scale_long_edge": self.sp_scale.value(),
@@ -849,6 +1021,17 @@ class MainWindow(QWidget):
         p, _ = QFileDialog.getOpenFileName(self, "选择 API 格式工作流 JSON", self.le_api.text(), "JSON (*.json)")
         if p:
             self.le_api.setText(p)
+
+    def auto_select_api(self):
+        """启动时自动扫描并选中带 api 字样的 JSON 工作流文件。"""
+        path, candidates, reason = auto_detect_api_workflow(self.cfg)
+        if path:
+            self.le_api.setText(path)
+            self.cfg["api_workflow"] = path
+        if candidates:
+            names = ", ".join(c.name for c in candidates)
+            self.log(f"扫描到带 api 字样的 JSON（{len(candidates)} 个）: {names}")
+        self.log("API 工作流: " + reason + ("  -> " + path if path else ""))
 
     def _check_all(self, checked):
         state = Qt.Checked if checked else Qt.Unchecked
@@ -901,9 +1084,23 @@ class MainWindow(QWidget):
         if not videos:
             QMessageBox.warning(self, "提示", "请先勾选至少一个视频。")
             return
+        if cfg["min_segment"] >= cfg["max_segment"]:
+            QMessageBox.warning(self, "提示", "单段时长的最小值必须小于最大值。")
+            return
         api = Path(cfg["api_workflow"])
         if not api.is_file():
-            QMessageBox.warning(self, "提示", "API 工作流 JSON 不存在，请先选择文件。\n" + str(api))
+            # 配置里的路径失效时，现场再自动扫描一次（尽量免除手动选择）
+            api_str, _cands, _reason = auto_detect_api_workflow(cfg)
+            if api_str:
+                api = Path(api_str)
+                self.le_api.setText(api_str)
+                cfg["api_workflow"] = api_str
+                self.log("自动补充 API 工作流: " + api_str)
+        if not api.is_file():
+            QMessageBox.warning(
+                self, "提示",
+                "API 工作流 JSON 不存在，且未扫描到带 api 字样的 JSON 文件。\n" + str(api),
+            )
             return
         try:
             with open(api, "r", encoding="utf-8") as f:
@@ -922,7 +1119,10 @@ class MainWindow(QWidget):
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self.bar.setValue(0)
-        self.log(f"开始批处理，共 {len(videos)} 个视频，单段上限 {cfg['max_segment']:g} 秒")
+        self.log(
+            f"开始批处理，共 {len(videos)} 个视频，按关键帧切分 "
+            f"{cfg['min_segment']:g}~{cfg['max_segment']:g} 秒（无损拷贝）"
+        )
         self.worker.start()
 
     def stop_batch(self):

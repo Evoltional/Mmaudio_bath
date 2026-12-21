@@ -7,7 +7,7 @@
       ],
       "steps": 100,
       "cfg": 4.5,
-      "seed": 670036158038666,
+      "seed": 525763273287620,
       "prompt": "anime style female moans",
       "negative_prompt": "music, background music, speech, talking, dialogue, narration, male voice, male moans, male breathing, birdsong, singing, crowd noise, loud ambient noise, echo, reverb, distorted voice, robotic voice",
       "mask_away_clip": false,
@@ -103,7 +103,10 @@
   },
   "119": {
     "inputs": {
-      "source_fps": 25,
+      "source_fps": [
+        "112",
+        5
+      ],
       "target_fps": 25,
       "scale": 1,
       "model_name": "flownet.pkl",
@@ -147,8 +150,8 @@
   },
   "123": {
     "inputs": {
-      "video": "\"D:\\Order\\DeskTop\\KF\\Mmaudio_bath\\segment\\orange piece\\[najar] 「甘奈」フルバージョンMP4_clip_0003.mp4\"",
-      "force_rate": 16,
+      "video": "\"D:\\Order\\DeskTop\\KF\\Mmaudio_bath\\temp\\[najar] 「千雪とはづき」パート3\\seg_0017.mp4\"",
+      "force_rate": 0,
       "custom_width": 0,
       "custom_height": 0,
       "frame_load_cap": 0,
